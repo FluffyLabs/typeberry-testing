@@ -1,5 +1,5 @@
-# Use Node.js 25 as the base image
-FROM node:25-alpine
+# Use Node.js 26 as the base image
+FROM node:26-alpine
 
 # Set working directory
 WORKDIR /app

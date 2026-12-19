@@ -2,7 +2,7 @@
 # (conformance / test-vectors), which need the @typeberry/test-runner workspace
 # that is NOT in the published artifacts. Mirrors typeberry's run-from-source
 # layout (WORKDIR /app, full workspaces, `npm start` entrypoint).
-FROM --platform=linux/amd64 node:25-bookworm-slim
+FROM --platform=linux/amd64 node:26-bookworm-slim
 
 # Commit SHA, tag, or branch. provision-typeberry resolves `main` to a concrete
 # SHA before building so the clone layer cache stays correct.
