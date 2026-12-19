@@ -1,7 +1,7 @@
 # Thin image that wraps a PUBLISHED @typeberry/jam npm release, so the npm target
 # runs inside a container identical in shape to the published docker image
 # (same shared-volume/socket IPC and cgroup limits as the docker target).
-FROM --platform=linux/amd64 node:25-bookworm-slim
+FROM --platform=linux/amd64 node:26-bookworm-slim
 
 # Published npm version: `next` (newest main) or an exact version like
 # `0.7.0-fcf0085` / `0.7.0`. provision-typeberry resolves `next` to a concrete
