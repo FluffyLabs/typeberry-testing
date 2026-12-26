@@ -14,6 +14,7 @@ export function runPicofuzzTest(
     flavour = "tiny",
     memory,
     inMemory = false,
+    allowErrors = false,
     timeoutMs = 10 * 60 * 1000,
   }: {
     initGenesisFromAncestry?: boolean;
@@ -24,6 +25,7 @@ export function runPicofuzzTest(
     flavour?: "tiny" | "full";
     memory?: string;
     inMemory?: boolean;
+    allowErrors?: boolean;
     timeoutMs?: number;
   } = {},
 ) {
@@ -75,6 +77,7 @@ export function runPicofuzzTest(
         statsFile: `${name}.csv`,
         ignore,
         flavour,
+        allowErrors,
       });
 
       await picofuzzProc.cleanExit;

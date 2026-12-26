@@ -8,6 +8,7 @@ export type Args = {
   mode: "default" | "jam-traces";
   output?: string;
   ignore: string[];
+  allowErrors: boolean;
 };
 
 export function parseArgs(): Args {
@@ -19,9 +20,11 @@ export function parseArgs(): Args {
       m: "mode",
       h: "help",
     },
+    boolean: ["allow-errors", "help"],
     default: {
       repeat: 1,
       mode: "default",
+      "allow-errors": false,
     },
     string: ["directory", "socket", "mode", "ignore"],
   });
@@ -35,6 +38,7 @@ export function parseArgs(): Args {
     console.log("  -r, --repeat  <count>     Number of repetitions (default: 1)");
     console.log("  -s, --stats   <file>      Append aggregated stats to a CSV file");
     console.log("  --ignore      <file>      Ignore specific .bin files (can be repeated)");
+    console.log("  --allow-errors            Allow Error responses for ImportBlock (fails if all blocks fail)");
     console.log("  -h, --help                Show help");
     console.log("");
     console.log("Positional arguments:");
@@ -77,6 +81,7 @@ export function parseArgs(): Args {
 
   const ignoreRaw = argv.ignore;
   const ignore: string[] = ignoreRaw === undefined ? [] : Array.isArray(ignoreRaw) ? ignoreRaw : [ignoreRaw];
+  const allowErrors = Boolean(argv["allow-errors"]);
 
   return {
     directory,
@@ -86,5 +91,6 @@ export function parseArgs(): Args {
     mode,
     output,
     ignore,
+    allowErrors,
   };
 }

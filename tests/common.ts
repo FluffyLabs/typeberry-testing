@@ -1,6 +1,7 @@
 import { execSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { ExternalProcess } from "./external-process.js";
 
 const SOCKET_PATH = "/shared/jam_target.sock";
@@ -53,12 +54,20 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
+export function getTypeberryImage() {
+  return process.env.TYPEBERRY_IMAGE ?? "typeberry:test";
+}
+
+export function getPicofuzzResultDir() {
+  return process.env.PICOFUZZ_RESULT_DIR ?? path.join(process.cwd(), "picofuzz-result");
+}
+
 /**
  * Docker image under test. Defaults to the locally-provisioned `typeberry:test`
  * (built/fetched by the provision-typeberry action). Set TYPEBERRY_IMAGE to
  * override (e.g. pr-benchmark tags its loaded artifact `typeberry:test`).
  */
-export const TYPEBERRY_IMAGE = process.env.TYPEBERRY_IMAGE ?? "typeberry:test";
+export const TYPEBERRY_IMAGE = getTypeberryImage();
 
 const STATE_BACKEND = process.env.STATE_BACKEND ?? "";
 
@@ -177,7 +186,7 @@ export async function typeberry({
     ...DOCKER_OPTIONS(options.memory ?? (options.highMemory ? "2048m" : "512m")),
     "-v",
     `${sharedVolume}:/shared`,
-    TYPEBERRY_IMAGE,
+    getTypeberryImage(),
     ...configArgs,
     "fuzz-target",
     ...(options.initGenesisFromAncestry === true ? ["--init-genesis-from-ancestry"] : []),
@@ -249,6 +258,7 @@ export async function picofuzz({
   statsFile,
   ignore = [],
   flavour = "tiny",
+  allowErrors = false,
 }: {
   dir: string;
   repeat?: number;
@@ -257,8 +267,26 @@ export async function picofuzz({
   statsFile?: string;
   ignore?: string[];
   flavour?: "tiny" | "full";
+  allowErrors?: boolean;
 }) {
   assertDatasetPresent(dir);
+  const resultDir = getPicofuzzResultDir();
+  fs.mkdirSync(resultDir, { recursive: true });
+  try {
+    fs.chmodSync(resultDir, 0o777);
+  } catch {
+    // Best-effort so the non-root picofuzz container (UID 1001) can write CSVs.
+  }
+  if (statsFile) {
+    const existingStatsPath = path.join(resultDir, statsFile);
+    if (fs.existsSync(existingStatsPath)) {
+      try {
+        fs.chmodSync(existingStatsPath, 0o666);
+      } catch {
+        // Best-effort if the file is owned by another user.
+      }
+    }
+  }
   const containerName = uniqueContainerName("picofuzz");
   trackedContainers.add(containerName);
   return ExternalProcess.spawn(
@@ -277,12 +305,13 @@ export async function picofuzz({
     "-v",
     `${process.cwd()}/picofuzz-full-chain-data:/app/picofuzz-full-chain-data:ro`,
     "-v",
-    `${process.cwd()}/picofuzz-result:/app/picofuzz-result`,
+    `${resultDir}:/app/picofuzz-result`,
     "-v",
     `${sharedVolume}:/shared`,
     "picofuzz",
     ...(statsFile ? [`--stats=/app/picofuzz-result/${statsFile}`] : []),
     ...ignore.flatMap((f) => ["--ignore", f]),
+    ...(allowErrors ? ["--allow-errors"] : []),
     `--flavour=${flavour}`,
     `--repeat=${repeat}`,
     `/app/${dir}`,

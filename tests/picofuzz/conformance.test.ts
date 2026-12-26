@@ -10,5 +10,8 @@ runPicofuzzTest("conformance", EXAMPLES_DIR, {
   ignore: [],
   highMemory: true,
   inMemory: true,
+  // Conformance traces include ~380 intentionally invalid blocks that must be
+  // rejected with Error (Initialize errors and all-rejected runs still fail).
+  allowErrors: true,
   timeoutMs: 45 * 60 * 1000,
 });
