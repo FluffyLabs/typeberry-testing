@@ -13,7 +13,7 @@
   "license": "MPL-2.0",
   "type": "module",
   "dependencies": {
-    "@typeberry/lib": "^0.5.4",
+    "@typeberry/lib": "^0.11.0",
     "@types/minimist": "^1.2.5",
     "minimist": "^1.2.8"
   }
