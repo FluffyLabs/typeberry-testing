@@ -2,13 +2,14 @@
 #
 # This workflow benchmarks PRs from github.com/fluffylabs/typeberry by:
 # 1. Downloading a docker image artifact from a typeberry PR's workflow run
-# 2. Running picofuzz tests against that docker image
-# 3. Comparing results with baseline statistics from https://typeberry.fluffylabs.dev/
-# 4. Posting a comment to the PR with the comparison results
+# 2. Pulling the latest released (`latest`) and `main` (`next`) images
+# 3. Running picofuzz tests against all three images on the same runner
+# 4. Posting a comment to the PR with the Release vs Main vs PR comparison
 #
 # Usage:
 #   Trigger manually with workflow_dispatch:
 #     - pr_number: The PR number from fluffylabs/typeberry (e.g., "704")
+#     - backend: Optional state backend override (fjall, lmdb, fjall-hybrid, lmdb-hybrid)
 #
 #   Or trigger via repository_dispatch with type "benchmark-pr":
 #     client_payload:
@@ -29,58 +30,81 @@ on:
         description: 'PR number from fluffylabs/typeberry'
         required: true
         type: string
+      backend:
+        description: 'State backend: fjall, lmdb, fjall-hybrid, lmdb-hybrid (default: version default)'
+        required: false
+        default: ''
   repository_dispatch:
     types: [benchmark-pr]
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.inputs.pr_number || github.event.client_payload.pr_number }}
   cancel-in-progress: true
 
 jobs:
-  setup-docker-image:
-    name: Setup Docker Image
+  benchmark:
+    name: Run Benchmark Tests
     runs-on: self-hosted
     outputs:
       pr_number: ${{ steps.set-vars.outputs.pr_number }}
-      workflow_run_id: ${{ steps.find-workflow-run.outputs.workflow_run_id }}
-      is_perf_runner: ${{ steps.detect-perf.outputs.is_perf }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          submodules: 'recursive'
 
       - name: Detect if running on perf hardware
         id: detect-perf
         uses: ./.github/actions/detect-perf
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Set variables
         id: set-vars
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "pr_number=${{ github.event.inputs.pr_number }}" >> $GITHUB_OUTPUT
+            echo "pr_number=${{ github.event.inputs.pr_number }}" >> "$GITHUB_OUTPUT"
           else
-            echo "pr_number=${{ github.event.client_payload.pr_number }}" >> $GITHUB_OUTPUT
+            echo "pr_number=${{ github.event.client_payload.pr_number }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Find latest Build & Publish workflow run
         id: find-workflow-run
         env:
-          GH_TOKEN: ${{ secrets.TYPEBERRY_PAT }}
+          GH_TOKEN: ${{ secrets.TYPEBERRY_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.set-vars.outputs.pr_number }}
         run: |
-          # Get PR details to find the head branch
-          PR_DATA=$(curl -s \
+          # Get PR details to find the head branch and commit SHA
+          PR_DATA=$(curl -sSf \
             -H "Authorization: token $GH_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/fluffylabs/typeberry/pulls/$PR_NUMBER")
 
-          HEAD_BRANCH=$(echo "$PR_DATA" | jq -r '.head.ref')
-          echo "PR #$PR_NUMBER branch: $HEAD_BRANCH"
+          HEAD_BRANCH=$(echo "$PR_DATA" | jq -r '.head.ref // empty')
+          HEAD_SHA=$(echo "$PR_DATA" | jq -r '.head.sha // empty')
+          if [ -z "$HEAD_SHA" ]; then
+            echo "Error: Could not resolve head SHA for PR #$PR_NUMBER"
+            exit 1
+          fi
+          SHORT_SHA="${HEAD_SHA:0:7}"
+          echo "PR #$PR_NUMBER branch: $HEAD_BRANCH (sha: $SHORT_SHA)"
 
           # Get the workflow ID for Build & Publish (docker artifact lives here since typeberry#972)
-          WORKFLOW_ID=$(curl -s \
+          WORKFLOW_ID=$(curl -sSf \
             -H "Authorization: token $GH_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/fluffylabs/typeberry/actions/workflows" \
-            | jq -r '.workflows[] | select(.name == "Build & Publish" or (.path | endswith("publish.yml"))) | .id' \
+            | jq -r '.workflows[]? | select(.name == "Build & Publish" or (.path | endswith("publish.yml"))) | .id // empty' \
             | head -n 1)
 
           if [ -z "$WORKFLOW_ID" ]; then
@@ -90,22 +114,33 @@ jobs:
 
           echo "Build & Publish workflow ID: $WORKFLOW_ID"
 
-          # Find the latest successful workflow run for this branch with artifacts
-          WORKFLOW_RUN_ID=$(curl -s \
+          # Prefer the exact PR head SHA; fall back to branch if needed.
+          WORKFLOW_RUN_ID=$(curl -sSf \
             -H "Authorization: token $GH_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
-            "https://api.github.com/repos/fluffylabs/typeberry/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&event=pull_request&status=success&per_page=10" \
-            | jq -r '.workflow_runs[] | select(.artifacts_url != null) | .id' \
+            "https://api.github.com/repos/fluffylabs/typeberry/actions/workflows/$WORKFLOW_ID/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=10" \
+            | jq -r '.workflow_runs[]? | select(.artifacts_url != null) | .id // empty' \
             | head -n 1)
 
+          if [ -z "$WORKFLOW_RUN_ID" ] && [ -n "$HEAD_BRANCH" ]; then
+            echo "No run found for head_sha=$HEAD_SHA; falling back to branch=$HEAD_BRANCH"
+            WORKFLOW_RUN_ID=$(curl -sSf \
+              -H "Authorization: token $GH_TOKEN" \
+              -H "Accept: application/vnd.github.v3+json" \
+              "https://api.github.com/repos/fluffylabs/typeberry/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&event=pull_request&status=success&per_page=10" \
+              | jq -r '.workflow_runs[]? | select(.artifacts_url != null) | .id // empty' \
+              | head -n 1)
+          fi
+
           if [ -z "$WORKFLOW_RUN_ID" ]; then
-            echo "Error: Could not find successful Build & Publish workflow run for branch $HEAD_BRANCH"
+            echo "Error: Could not find successful Build & Publish workflow run for PR #$PR_NUMBER ($SHORT_SHA)"
             echo "Please ensure the Build & Publish workflow has completed successfully for this PR"
             exit 1
           fi
 
           echo "Found workflow run ID: $WORKFLOW_RUN_ID"
-          echo "workflow_run_id=$WORKFLOW_RUN_ID" >> $GITHUB_OUTPUT
+          echo "workflow_run_id=$WORKFLOW_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "pr_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Free disk space
         run: |
@@ -125,40 +160,72 @@ jobs:
           repository: fluffylabs/typeberry
           run-id: ${{ steps.find-workflow-run.outputs.workflow_run_id }}
 
-      - name: Load docker image
+      - name: Load PR docker image
         run: |
           # Stream directly into docker load to avoid writing the uncompressed tar to disk.
-          zcat ./docker-image/typeberry-image.tar.gz | docker load
+          LOAD_OUT=$(zcat ./docker-image/typeberry-image.tar.gz | docker load)
+          echo "$LOAD_OUT"
           rm -rf ./docker-image
-          # Tag as the image the tests resolve via TYPEBERRY_IMAGE (default).
-          IMAGE_ID=$(docker images --format "{{.ID}}" typeberry | head -n 1)
-          if [ -z "$IMAGE_ID" ]; then
-            echo "Error: No typeberry image found after loading"
-            exit 1
+
+          if docker image inspect typeberry:test >/dev/null 2>&1; then
+            docker tag typeberry:test typeberry:pr
+          else
+            LOADED_REF=$(echo "$LOAD_OUT" | sed -n 's/^Loaded image: //p' | head -n 1)
+            if [ -z "$LOADED_REF" ]; then
+              echo "Error: Could not determine loaded PR image tag"
+              exit 1
+            fi
+            docker tag "$LOADED_REF" typeberry:pr
           fi
-          docker tag $IMAGE_ID typeberry:test
           docker images | grep typeberry
 
-  benchmark:
-    name: Run Benchmark Tests
-    needs: setup-docker-image
-    runs-on: self-hosted
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: 'recursive'
+      - name: Pull baseline images (latest release and main)
+        id: baselines
+        run: |
+          RELEASE_IMAGE=""
+          RELEASE_LABEL=""
+          if docker pull --platform=linux/amd64 ghcr.io/fluffylabs/typeberry:latest; then
+            docker tag ghcr.io/fluffylabs/typeberry:latest typeberry:release
+            RELEASE_IMAGE="typeberry:release"
+            RELEASE_VER=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' typeberry:release 2>/dev/null || true)
+            RELEASE_LABEL="${RELEASE_VER:-latest}"
+          else
+            echo "::warning::Could not pull ghcr.io/fluffylabs/typeberry:latest; release baseline will fall back to remote CSV"
+          fi
 
-      - name: Detect if running on perf hardware
-        id: detect-perf
-        uses: ./.github/actions/detect-perf
+          MAIN_IMAGE=""
+          MAIN_LABEL=""
+          if docker pull --platform=linux/amd64 ghcr.io/fluffylabs/typeberry:next; then
+            docker tag ghcr.io/fluffylabs/typeberry:next typeberry:main
+            MAIN_IMAGE="typeberry:main"
+            MAIN_VER=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' typeberry:main 2>/dev/null || true)
+            MAIN_REV=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' typeberry:main 2>/dev/null || true)
+            if [ -n "$MAIN_VER" ] && [ -n "$MAIN_REV" ]; then
+              MAIN_LABEL="${MAIN_VER} (${MAIN_REV:0:7})"
+            elif [ -n "$MAIN_REV" ]; then
+              MAIN_LABEL="next (${MAIN_REV:0:7})"
+            else
+              MAIN_LABEL="${MAIN_VER:-next}"
+            fi
+          else
+            echo "::warning::Could not pull ghcr.io/fluffylabs/typeberry:next; skipping main baseline"
+          fi
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          cache: 'npm'
+          echo "release_image=$RELEASE_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "release_label=$RELEASE_LABEL" >> "$GITHUB_OUTPUT"
+          echo "main_image=$MAIN_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "main_label=$MAIN_LABEL" >> "$GITHUB_OUTPUT"
 
       - name: Run benchmark tests and generate report
+        env:
+          TYPEBERRY_PR_IMAGE: typeberry:pr
+          TYPEBERRY_PR_LABEL: "PR #${{ steps.set-vars.outputs.pr_number }} (${{ steps.find-workflow-run.outputs.pr_sha }})"
+          TYPEBERRY_RELEASE_IMAGE: ${{ steps.baselines.outputs.release_image }}
+          TYPEBERRY_RELEASE_LABEL: ${{ steps.baselines.outputs.release_label }}
+          TYPEBERRY_MAIN_IMAGE: ${{ steps.baselines.outputs.main_image }}
+          TYPEBERRY_MAIN_LABEL: ${{ steps.baselines.outputs.main_label }}
+          RUNNER_HARDWARE: "${{ steps.detect-perf.outputs.is_perf == 'true' && 'perf' || 'non-perf' }} (${{ runner.name }})"
+          STATE_BACKEND: ${{ github.event.inputs.backend || '' }}
         run: npm start -w picofuzz-benchmark
 
       - name: Upload benchmark report
@@ -172,7 +239,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: picofuzz-results
-          path: ./picofuzz-result/*.csv
+          path: ./picofuzz-result/**/*.csv
           retention-days: 90
         # Only upload results from perf hardware for aggregation
         if: always() && steps.detect-perf.outputs.is_perf == 'true'
@@ -185,7 +252,7 @@ jobs:
 
   report:
     name: Post Results to PR
-    needs: [benchmark, setup-docker-image]
+    needs: [benchmark]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -202,13 +269,25 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: benchmark-report
+        continue-on-error: true
 
       - name: Post or update comment on PR
         uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ needs.benchmark.outputs.pr_number }}
         with:
           github-token: ${{ steps.generate-token.outputs.token }}
           script: |
             const fs = require('fs');
+            if (!fs.existsSync('benchmark-report.md')) {
+              console.log('No benchmark-report.md artifact found; skipping PR comment.');
+              return;
+            }
+            const issue_number = Number(process.env.PR_NUMBER);
+            if (!Number.isInteger(issue_number) || issue_number <= 0) {
+              console.log(`Invalid PR number "${process.env.PR_NUMBER}"; skipping PR comment.`);
+              return;
+            }
             const report = fs.readFileSync('benchmark-report.md', 'utf8');
 
             // Add a marker to identify our comments
@@ -217,7 +296,6 @@ jobs:
 
             const owner = 'fluffylabs';
             const repo = 'typeberry';
-            const issue_number = ${{ needs.setup-docker-image.outputs.pr_number }};
 
             // Find existing comment
             const { data: comments } = await github.rest.issues.listComments({

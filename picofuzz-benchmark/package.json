@@ -8,7 +8,8 @@
     "start": "npm run run",
     "prestart": "npm run setup",
     "setup": "sh setup.sh",
-    "run": "tsx ./index.ts"
+    "run": "tsx ./index.ts",
+    "test": "tsx --test ./*.test.ts"
   },
   "author": "Fluffy Labs",
   "license": "MPL-2.0"
