@@ -6,7 +6,7 @@
   "scripts": {
     "start": "tsx ./index.ts",
     "prepare-data": "../picofuzz-stf-data/populate.sh",
-    "build-docker": "cp ../package-lock.json . && docker build -t picofuzz .",
+    "build-docker": "cp ../package-lock.json . && (docker build -t picofuzz .; status=$?; rm -f package-lock.json; exit $status)",
     "test": "tsx --test $(find . -type d -name node_modules -prune -type f -o -name '*.test.ts' | tr '\\n' ' ')"
   },
   "author": "Fluffy Labs",
