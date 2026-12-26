@@ -16,7 +16,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
 
       - name: Install dependencies
@@ -24,6 +24,9 @@ jobs:
 
       - name: Run QA checks
         run: npm run qa
+
+      - name: Run unit tests
+        run: npm test -w @fluffylabs/picofuzz && npm test -w picofuzz-benchmark
 
   build:
     name: Build
@@ -34,7 +37,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
 
       - name: Install dependencies

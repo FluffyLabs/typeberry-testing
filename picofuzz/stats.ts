@@ -1,5 +1,16 @@
 const GENESIS_IMPORT = "00000000.bin";
 
+export async function measureNs(what: () => Promise<void>): Promise<bigint> {
+  const start = process.hrtime.bigint();
+  let end = start;
+  try {
+    await what();
+  } finally {
+    end = process.hrtime.bigint();
+  }
+  return end - start;
+}
+
 export class Stats {
   static new(peer: string) {
     return new Stats(peer);
@@ -9,34 +20,46 @@ export class Stats {
 
   private constructor(public readonly peer: string) {}
 
-  async measure(name: string, what: () => Promise<void>) {
-    const start = process.hrtime.bigint();
-    let end = start;
-    try {
-      await what();
-    } finally {
-      end = process.hrtime.bigint();
-    }
-
-    const tookNs = end - start;
+  record(name: string, tookNs: bigint) {
     const data = this.stats.get(name) ?? [];
     data.push(tookNs);
     this.stats.set(name, data);
+  }
+
+  async measure(name: string, what: () => Promise<void>) {
+    const tookNs = await measureNs(what);
+    this.record(name, tookNs);
     return tookNs;
   }
 
-  toString(withDetails = false) {
+  private getAggregatedSamples(): bigint[] {
     const aggregated: bigint[] = [];
-
-    const s = [`=== Stats for ${this.peer} ===`];
     for (const [key, values] of this.stats) {
       if (!key.endsWith(GENESIS_IMPORT)) {
         aggregated.push(...values);
       }
-      if (withDetails) {
+    }
+    return aggregated;
+  }
+
+  hasAggregatedStats(): boolean {
+    return this.getAggregatedSamples().length > 0;
+  }
+
+  toString(withDetails = false) {
+    const aggregated = this.getAggregatedSamples();
+
+    const s = [`=== Stats for ${this.peer} ===`];
+    if (withDetails) {
+      for (const [key, values] of this.stats) {
         const stats = calculateBigIntStats(values);
         s.push(...renderStats(key, stats));
       }
+    }
+
+    if (aggregated.length === 0) {
+      s.push("== no aggregated samples ==");
+      return s.join("\n");
     }
 
     const stats = calculateBigIntStats(aggregated);
@@ -46,12 +69,7 @@ export class Stats {
   }
 
   aggregateToCsvRow() {
-    const aggregated: bigint[] = [];
-    for (const [key, values] of this.stats) {
-      if (!key.endsWith(GENESIS_IMPORT)) {
-        aggregated.push(...values);
-      }
-    }
+    const aggregated = this.getAggregatedSamples();
     const stats = calculateBigIntStats(aggregated);
     const cols = statsToColumns(stats);
     cols.unshift(new Date().toISOString());
