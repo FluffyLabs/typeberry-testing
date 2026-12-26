@@ -184,8 +184,10 @@ export function Chart({ name, title, visibleVersions, onVersionsFound }: ChartPr
             <XAxis dataKey="timestamp" tickFormatter={formatXAxisLabel} scale="auto" domain={["dataMin", "dataMax"]} />
             <YAxis />
             <Tooltip
-              labelFormatter={(value) => new Date(value).toLocaleString()}
-              formatter={(value: number, name: string) => [value.toLocaleString(), name]}
+              labelFormatter={(value) =>
+                typeof value === "number" || typeof value === "string" ? new Date(value).toLocaleString() : ""
+              }
+              formatter={(value, name) => [value !== undefined ? value.toLocaleString() : "", name ?? ""]}
               content={renderTooltip}
             />
             <Legend />
@@ -202,9 +204,9 @@ export function Chart({ name, title, visibleVersions, onVersionsFound }: ChartPr
   );
 }
 
-function renderTooltip(props: TooltipContentProps<number, string>) {
+function renderTooltip(props: TooltipContentProps) {
   const rest = DefaultTooltipContent(props);
-  const name = props.payload[0]?.payload.projectName ?? "";
+  const name = props.payload?.[0]?.payload?.projectName ?? "";
   return (
     <>
       <span style={STYLES}>{name}</span>
