@@ -11,8 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       workflow_run_id:
-        description: Workflow run ID which contains CSV artifacts.
-        required: true
+        description: Optional Picofuzz Tests workflow run ID containing CSV artifacts (defaults to latest successful main run).
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -38,42 +39,78 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
         working-directory: ./perf-graph
 
+      # Resolve both "Picofuzz Tests" and "Picofuzz Full Chain" run IDs
+      # symmetrically so a trigger from either workflow refreshes all charts
+      # instead of falling back to stale committed CSVs for the other workflow.
+      - name: Get latest Picofuzz Tests run ID
+        id: picofuzz-run
+        run: |
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ "$TRIGGER_WORKFLOW" = "Picofuzz Tests" ]; then
+            RUN_ID="$TRIGGER_RUN_ID"
+          elif [ -n "$INPUT_RUN_ID" ]; then
+            RUN_ID="$INPUT_RUN_ID"
+          else
+            api() {
+              curl -sS -H "Authorization: token $GH_TOKEN" \
+                -H "Accept: application/vnd.github.v3+json" "$1"
+            }
+            WORKFLOW_ID=$(api "https://api.github.com/repos/$GH_REPO/actions/workflows" \
+              | jq -r '.workflows[]? | select(.name == "Picofuzz Tests") | .id // empty') || true
+            RUN_ID=""
+            if [ -n "$WORKFLOW_ID" ]; then
+              RUN_ID=$(api "https://api.github.com/repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?branch=main&status=success&per_page=1" \
+                | jq -r '.workflow_runs[0].id // empty') || true
+            fi
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "::warning::Could not resolve a successful 'Picofuzz Tests' run; non-full-chain charts will use the committed CSVs."
+          fi
+          echo "run-id=$RUN_ID" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_RUN_ID: ${{ inputs.workflow_run_id }}
+
       - name: Download picofuzz CSV artifacts
+        if: steps.picofuzz-run.outputs.run-id != ''
         uses: actions/download-artifact@v8
         with:
           pattern: picofuzz-csv-*
           path: ./perf-graph/csv-artifacts
           github-token: ${{ secrets.ARTIFACTS_PAT }}
           merge-multiple: true
-          run-id: ${{ github.event.workflow_run.id || inputs.workflow_run_id }}
+          run-id: ${{ steps.picofuzz-run.outputs.run-id }}
         continue-on-error: true
 
-      # The full-chain CSV lives in the separate "Picofuzz Full Chain" workflow,
-      # so the triggering run above never contains it. Resolve that workflow's
-      # latest successful run and pull its artifact regardless of what triggered
-      # this deploy, so the full-chain chart stays fresh on every deploy.
       - name: Get latest Picofuzz Full Chain run ID
         id: full-chain-run
         run: |
-          api() {
-            curl -sS -H "Authorization: token $GH_TOKEN" \
-              -H "Accept: application/vnd.github.v3+json" "$1"
-          }
-          # `// empty` turns a missing/null match into an empty string so an
-          # unresolved run never leaks a literal "null" into the output.
-          WORKFLOW_ID=$(api "https://api.github.com/repos/$GH_REPO/actions/workflows" \
-            | jq -r '.workflows[]? | select(.name == "Picofuzz Full Chain") | .id // empty') || true
-          RUN_ID=""
-          if [ -n "$WORKFLOW_ID" ]; then
-            RUN_ID=$(api "https://api.github.com/repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?branch=main&status=success&per_page=1" \
-              | jq -r '.workflow_runs[0].id // empty') || true
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ "$TRIGGER_WORKFLOW" = "Picofuzz Full Chain" ]; then
+            RUN_ID="$TRIGGER_RUN_ID"
+          else
+            api() {
+              curl -sS -H "Authorization: token $GH_TOKEN" \
+                -H "Accept: application/vnd.github.v3+json" "$1"
+            }
+            # `// empty` turns a missing/null match into an empty string so an
+            # unresolved run never leaks a literal "null" into the output.
+            WORKFLOW_ID=$(api "https://api.github.com/repos/$GH_REPO/actions/workflows" \
+              | jq -r '.workflows[]? | select(.name == "Picofuzz Full Chain") | .id // empty') || true
+            RUN_ID=""
+            if [ -n "$WORKFLOW_ID" ]; then
+              RUN_ID=$(api "https://api.github.com/repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?branch=main&status=success&per_page=1" \
+                | jq -r '.workflow_runs[0].id // empty') || true
+            fi
           fi
           if [ -z "$RUN_ID" ]; then
             # Deliberately non-fatal: the full-chain chart falls back to the
@@ -85,6 +122,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
 
       - name: Download full-chain CSV artifact
         if: steps.full-chain-run.outputs.run-id != ''

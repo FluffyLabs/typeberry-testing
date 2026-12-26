@@ -27,6 +27,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   init:
     name: Initializing environment
@@ -39,7 +43,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
       - name: Install dependencies
         run: npm ci
@@ -68,7 +72,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
 
       - name: Install dependencies
@@ -77,22 +81,28 @@ jobs:
       - name: Get previous run ID
         id: previous-run
         run: |
-          WORKFLOW_ID=$(curl -s \
+          WORKFLOW_ID=$(curl -sS \
             -H "Authorization: token $GH_TOKEN" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/$GH_REPO/actions/workflows" \
-            | jq -r '.workflows[] | select(.name == "Picofuzz Tests") | .id')
-          PREVIOUS_RUN_ID=$(curl -s \
-            -H "Authorization: token $GH_TOKEN" \
-            -H "Accept: application/vnd.github.v3+json" \
-            "https://api.github.com/repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?branch=main&status=success&per_page=2" \
-            | jq -r '.workflow_runs[1].id')
-          echo "run-id=$PREVIOUS_RUN_ID" >> $GITHUB_OUTPUT
+            | jq -r '.workflows[]? | select(.name == "Picofuzz Tests") | .id // empty') || true
+          PREVIOUS_RUN_ID=""
+          if [ -n "$WORKFLOW_ID" ]; then
+            PREVIOUS_RUN_ID=$(curl -sS \
+              -H "Authorization: token $GH_TOKEN" \
+              -H "Accept: application/vnd.github.v3+json" \
+              "https://api.github.com/repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?branch=main&status=success&per_page=1" \
+              | jq -r '.workflow_runs[0].id // empty') || true
+          fi
+          echo "run-id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-      - run: mkdir ./picofuzz-result && chmod 777 ./picofuzz-result
+
+      - run: mkdir -p ./picofuzz-result
+
       - name: Download previous CSV files
+        if: steps.previous-run.outputs.run-id != ''
         uses: actions/download-artifact@v8
         with:
           name: picofuzz-csv-${{ matrix.test }}
@@ -100,6 +110,9 @@ jobs:
           github-token: ${{ secrets.ARTIFACTS_PAT }}
           run-id: ${{ steps.previous-run.outputs.run-id }}
         continue-on-error: true
+
+      - name: Ensure result directory is writable by non-root picofuzz
+        run: chmod -R a+rwX ./picofuzz-result
 
       - name: Run picofuzz ${{ matrix.test }}
         run: |

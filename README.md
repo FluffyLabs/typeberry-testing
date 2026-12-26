@@ -46,7 +46,7 @@ Check out our performance statistics over time at [typeberry.fluffylabs.dev](htt
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 24+ (CI and container images use Node.js 26)
 - Docker
 - npm
 
@@ -110,7 +110,6 @@ npm exec tsx --test tests/picofuzz/storage_light.test.ts
 
 # Minifuzz tests
 npm exec tsx --test tests/minifuzz/burn.test.ts
-npm exec tsx --test tests/minifuzz/faulty.test.ts
 npm exec tsx --test tests/minifuzz/forks.test.ts
 npm exec tsx --test tests/minifuzz/no_forks.test.ts
 
@@ -129,8 +128,11 @@ npm start -w @fluffylabs/picofuzz [options] <directory> <socket>
 
 # Options:
 #   -f, --flavour <spec>      JAM spec: tiny | full (default: tiny)
+#   -m, --mode    <mode>      Processing mode: default | jam-traces (default: default)
 #   -r, --repeat  <count>     Number of repetitions (default: 1)
 #   -s, --stats   <file>      Append aggregated stats to a CSV file
+#   --ignore      <file>      Ignore specific .bin files (can be repeated)
+#   --allow-errors            Allow Error responses for ImportBlock (fails if all blocks fail)
 #   -h, --help                Show help
 
 # Examples:
@@ -148,7 +150,7 @@ docker run picofuzz [options] <directory> <socket>
 
 ## PR Benchmark Workflow
 
-The [PR Benchmark workflow](./.github/workflows/pr-benchmark.yml) allows you to test and benchmark PRs from the [typeberry repository](https://github.com/FluffyLabs/typeberry) before merging. It runs the complete picofuzz test suite against a specific Docker image build and compares the results with baseline performance metrics.
+The [PR Benchmark workflow](./.github/workflows/pr-benchmark.yml) allows you to test and benchmark PRs from the [typeberry repository](https://github.com/FluffyLabs/typeberry) before merging. It downloads the PR's Docker image artifact, pulls the latest released (`latest`) and `main` (`next`) images, runs the picofuzz suite against all three on the same runner, and posts a Release vs Main vs PR comparison comment.
 
 ### Usage
 
@@ -179,19 +181,21 @@ curl -X POST \
 │   ├── docker-test-vectors.test.ts # W3F test vectors using Docker
 │   ├── picofuzz/                   # Performance testing
 │   │   ├── common.ts               # Common utilities for picofuzz tests
+│   │   ├── conformance.test.ts     # Conformance trace performance
 │   │   ├── fallback.test.ts        # Fallback performance
+│   │   ├── full_chain.test.ts      # Full-chain 100k-block performance
 │   │   ├── safrole.test.ts         # Safrole performance
 │   │   ├── storage.test.ts         # Storage performance
 │   │   └── storage_light.test.ts   # Lightweight storage performance
 │   └── minifuzz/                   # Minifuzz compatibility
 │       ├── burn.test.ts            # Repeated execution
-│       ├── faulty.test.ts          # Fault tolerance tests
 │       ├── forks.test.ts           # Fork handling tests
 │       └── no_forks.test.ts        # Single-chain tests
 ├── picofuzz/                       # Performance testing
 │   ├── index.ts                    # Main entry point
 │   ├── args.ts                     # Argument parsing
 │   ├── files.ts                    # File processing utilities
+│   ├── response.ts                 # Response validation
 │   ├── socket.ts                   # Socket communication
 │   ├── stats.ts                    # Statistics collection
 │   └── package.json                # Package configuration

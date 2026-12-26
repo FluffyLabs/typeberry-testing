@@ -23,8 +23,11 @@ docker run picofuzz [options] <directory> <socket>
 ### Options
 
 - `-f, --flavour <spec>`: JAM spec: tiny | full (default: tiny)
+- `-m, --mode <mode>`: Processing mode: default | jam-traces (default: default)
 - `-r, --repeat <count>`: Number of repetitions (default: 1)
 - `-s, --stats <file>`: Append aggregated stats to a CSV file
+- `--ignore <file>`: Ignore specific `.bin` files (can be repeated)
+- `--allow-errors`: Allow `Error` responses for `ImportBlock` (fails if `Initialize` fails or all blocks are rejected)
 - `-h, --help`: Show help
 
 ### Parameters
